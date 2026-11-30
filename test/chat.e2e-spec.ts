@@ -1,5 +1,6 @@
 import { Test } from '@nestjs/testing';
-import type { INestApplication } from '@nestjs/common';
+import { Injectable, type INestApplication } from '@nestjs/common';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
@@ -189,5 +190,121 @@ describe('Chat mid-stream error (e2e)', () => {
     const { message } = events[2]!.data as { message: unknown };
     expect(typeof message).toBe('string');
     expect((message as string).length).toBeGreaterThan(0);
+  });
+});
+
+/** Test-only tracker: the `x-test-ip` header stands in for a second client IP. */
+@Injectable()
+class HeaderIpThrottlerGuard extends ThrottlerGuard {
+  protected override async getTracker(
+    req: Record<string, any>,
+  ): Promise<string> {
+    const ip = req.headers['x-test-ip'] as string | undefined;
+    return ip ?? super.getTracker(req);
+  }
+}
+
+describe('Chat rate limit (e2e)', () => {
+  let app: INestApplication<App>;
+
+  beforeEach(async () => {
+    const moduleFixture = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideGuard(ThrottlerGuard)
+      .useClass(HeaderIpThrottlerGuard)
+      .compile();
+    app = moduleFixture.createNestApplication();
+    await app.init();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await app.close();
+  });
+
+  const ask = (ip?: string) => {
+    const req = request(app.getHttpServer()).post('/chat');
+    if (ip) void req.set('x-test-ip', ip);
+    return req.send({ question: 'anything?' });
+  };
+
+  it('lets 5 requests through, then answers the 6th with 429 and Retry-After without calling the LLM', async () => {
+    for (let i = 0; i < 5; i++) await ask().expect(200);
+
+    const answer = vi.spyOn(app.get(ChatService), 'answer');
+    const res = await ask().expect(429);
+    expect(res.headers['content-type']).toContain('application/json');
+    expect(res.body).toEqual({
+      statusCode: 429,
+      message: "You've reached request limit, try later",
+    });
+    const retryAfter = Number(res.headers['retry-after']);
+    expect(Number.isInteger(retryAfter)).toBe(true);
+    expect(retryAfter).toBeGreaterThan(0);
+    expect(retryAfter).toBeLessThanOrEqual(60);
+    expect(answer).not.toHaveBeenCalled();
+  });
+
+  it('counts requests rejected with 400', async () => {
+    const http = app.getHttpServer();
+    for (let i = 0; i < 5; i++)
+      await request(http).post('/chat').send({}).expect(400);
+    await request(http).post('/chat').send({}).expect(429);
+    await ask().expect(429);
+  });
+
+  it('does not limit another IP', async () => {
+    for (let i = 0; i < 5; i++) await ask('10.0.0.1').expect(200);
+    await ask('10.0.0.1').expect(429);
+    await ask('10.0.0.2').expect(200);
+    await ask().expect(200);
+  });
+
+  it('never limits GET /feed/today, /topics/suggestions or /health', async () => {
+    const http = app.getHttpServer();
+    for (let i = 0; i < 6; i++) await ask();
+    await ask().expect(429);
+    for (let i = 0; i < 7; i++) {
+      await request(http)
+        .get('/feed/today')
+        .query({ topics: 'react' })
+        .expect(200);
+      await request(http).get('/topics/suggestions').expect(200);
+      await request(http).get('/health').expect(200);
+    }
+  });
+});
+
+describe('Chat rate limit from config (e2e)', () => {
+  let app: INestApplication<App>;
+
+  beforeEach(async () => {
+    vi.stubEnv('CHAT_RATE_LIMIT', '2');
+    vi.stubEnv('CHAT_RATE_WINDOW_SEC', '30');
+    // ConfigModule reads the env when its module is first imported, so the
+    // app is imported afresh after the env is stubbed.
+    vi.resetModules();
+    const { AppModule: FreshAppModule } =
+      await import('./../src/app.module.js');
+    const moduleFixture = await Test.createTestingModule({
+      imports: [FreshAppModule],
+    }).compile();
+    app = moduleFixture.createNestApplication();
+    await app.init();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await app.close();
+  });
+
+  it('applies CHAT_RATE_LIMIT and CHAT_RATE_WINDOW_SEC', async () => {
+    const http = app.getHttpServer();
+    const ask = () => request(http).post('/chat').send({ question: 'hi' });
+    await ask().expect(200);
+    await ask().expect(200);
+    const res = await ask().expect(429);
+    expect(Number(res.headers['retry-after'])).toBeLessThanOrEqual(30);
   });
 });

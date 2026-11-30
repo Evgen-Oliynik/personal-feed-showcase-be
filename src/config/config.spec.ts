@@ -11,6 +11,8 @@ describe('validateConfig', () => {
       OPENAI_MODEL: 'gpt-5.4-mini',
       OPENAI_MAX_TOKENS: 4096,
       EMBEDDING_MODEL: 'Xenova/bge-small-en-v1.5',
+      CHAT_RATE_LIMIT: 5,
+      CHAT_RATE_WINDOW_SEC: 60,
     });
   });
 
@@ -36,6 +38,22 @@ describe('validateConfig', () => {
     expect(() => validateConfig({ FEED_CRON: 'abc' })).toThrow(
       /FEED_CRON is not a valid cron expression/,
     );
+  });
+
+  it('parses the chat rate limit and window', () => {
+    const c = validateConfig({
+      CHAT_RATE_LIMIT: '10',
+      CHAT_RATE_WINDOW_SEC: '30',
+    });
+    expect(c.CHAT_RATE_LIMIT).toBe(10);
+    expect(c.CHAT_RATE_WINDOW_SEC).toBe(30);
+  });
+
+  it('rejects a chat rate limit or window that is not a positive integer', () => {
+    for (const v of ['0', '-1', '1.5', 'abc']) {
+      expect(() => validateConfig({ CHAT_RATE_LIMIT: v })).toThrow();
+      expect(() => validateConfig({ CHAT_RATE_WINDOW_SEC: v })).toThrow();
+    }
   });
 
   it('rejects invalid values', () => {

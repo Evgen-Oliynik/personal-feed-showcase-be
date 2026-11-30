@@ -25,6 +25,8 @@ export const configSchema = z.object({
   OPENAI_MAX_TOKENS: z.coerce.number().int().min(1).default(4096),
   EMBEDDING_MODEL: z.string().min(1).default('Xenova/bge-small-en-v1.5'),
   YOUTUBE_API_KEY: optionalString,
+  CHAT_RATE_LIMIT: z.coerce.number().int().positive().default(5),
+  CHAT_RATE_WINDOW_SEC: z.coerce.number().int().positive().default(60),
 });
 
 export type AppConfig = z.infer<typeof configSchema>;

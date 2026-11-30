@@ -6,8 +6,10 @@ import {
   Post,
   Res,
   StandardSchemaValidationPipe,
+  UseGuards,
   UsePipes,
 } from '@nestjs/common';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { ChatService, type ChatAnswer } from '../ai/chat.service.js';
 import {
@@ -21,6 +23,8 @@ function send(res: Response, event: string, data: unknown): void {
 }
 
 @Controller('chat')
+// Guards run before pipes, so a request rejected with 400 still counts.
+@UseGuards(ThrottlerGuard)
 @UsePipes(new StandardSchemaValidationPipe())
 export class ChatController {
   private readonly logger = new Logger(ChatController.name);

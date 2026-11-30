@@ -107,7 +107,7 @@ answer, or the feed is empty, the reply is exactly `This is not in the collected
 | `GET` | `/health` | `{ "status": "ok" }` |
 | `GET` | `/topics/suggestions` | Fixed list of suggested topic names |
 | `GET` | `/feed/today?topics=a,b` | Today's feed for the topic list: `{ date, limits, counts, items }`; no topics → empty with `"reason": "no-topics"`; invalid name or more than 10 → `400` |
-| `POST` | `/chat` | Body `{ question (1–500), topics, history (≤ 12 × { role, content ≤ 4000 }) }`; responds with `text/event-stream` |
+| `POST` | `/chat` | Body `{ question (1–500), topics, history (≤ 12 × { role, content ≤ 4000 }) }`; responds with `text/event-stream`. Rate-limited per IP (`CHAT_RATE_LIMIT` per `CHAT_RATE_WINDOW_SEC`): over the limit it answers `429` `{ statusCode, message }` with `Retry-After` in seconds, before body validation, so a `400` also counts |
 
 ## Sources
 
@@ -257,6 +257,8 @@ No test calls the network or loads the real embedding model.
 | `OPENAI_MAX_TOKENS` | `4096` | `max_completion_tokens`, reasoning included |
 | `EMBEDDING_MODEL` | `Xenova/bge-small-en-v1.5` | Local embedding model; the embedder uses CLS pooling and bge's query prefix, so keep a bge model |
 | `YOUTUBE_API_KEY` | — | Enables the YouTube source |
+| `CHAT_RATE_LIMIT` | `5` | `POST /chat` requests one IP may send per window; no other route is limited |
+| `CHAT_RATE_WINDOW_SEC` | `60` | Length of the chat rate-limit window, in seconds |
 
 "Today" is the server's local date; set `TZ` to control it.
 
