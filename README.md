@@ -6,16 +6,22 @@ them, classifies each as **read**, **watch** or **listen**, composes a feed of a
 per type, and answers questions about that feed with an AI chat grounded in it.
 
 Built with NestJS 12, SQLite (Drizzle ORM + `sqlite-vec` + FTS5), local sentence embeddings
-(transformers.js) and OpenAI for chat answers. The frontend lives in
-[`personal-feed-showcase-fe`](https://github.com/Evgen-Oliynik/personal-feed-showcase-fe).
+(transformers.js) and OpenAI for chat answers. It has two clients: the web app
+[`personal-feed-showcase-fe`](https://github.com/Evgen-Oliynik/personal-feed-showcase-fe) and the
+Expo mobile app [`personal-feed-showcase-mobile`](https://github.com/Evgen-Oliynik/personal-feed-showcase-mobile).
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                     FRONTEND  (personal-feed-showcase-fe)                   │
-│        topics live in the browser (localStorage) and travel with requests   │
-└─────────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────┐ ┌─────────────────────────────────────┐
+│  WEB  (Next.js 16)                  │ │  MOBILE  (Expo, iOS · Android)      │
+│  personal-feed-showcase-fe          │ │  personal-feed-showcase-mobile      │
+│  topics in localStorage             │ │  topics in AsyncStorage             │
+└─────────────────────────────────────┘ └─────────────────────────────────────┘
+                   │                                       │
+                   └───────────────────┬───────────────────┘
+                                       │  topics travel with every request
+          ┌────────────────────────────┴────┐
           │ GET /feed/today?topics=…        │ POST /chat { question, topics, history }
           ▼                                 ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -54,7 +60,7 @@ fetched from the sources at most once a day and shared by every visitor who foll
 
 ```
 ┌──────────┐   ┌──────────────────────────────────────────────────────────────┐
-│ Frontend │──►│ FeedComposer.compose(topics, today)                          │
+│  Client  │──►│ FeedComposer.compose(topics, today)                          │
 └──────────┘   │                                                              │
                │ 1. Normalize topics (lowercase, ^[a-z0-9][a-z0-9 .+#-]*$,    │
                │    1–40 chars, at most 10)                                   │
@@ -76,7 +82,7 @@ fetched from the sources at most once a day and shared by every visitor who foll
 
 ```
 ┌──────────┐   ┌──────────────────────────────────────────────────────────────┐
-│ Frontend │──►│ ChatService.answer(question, topics, history)                │
+│  Client  │──►│ ChatService.answer(question, topics, history)                │
 │ question │   │                                                              │
 │ + last 6 │   │ 1. Compose the visitor's feed (≤ 30 items)                   │
 │   pairs  │   │ 2. Embed any feed item that still has no chunks              │
@@ -245,10 +251,12 @@ No test calls the network or loads the real embedding model.
 
 ## Environment
 
+Every variable below has a commented line in `.env.example`.
+
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PORT` | `4000` | HTTP port |
-| `FRONTEND_ORIGIN` | `http://localhost:3000` | The only origin allowed by CORS |
+| `FRONTEND_ORIGIN` | `http://localhost:3000` | The only origin allowed by CORS (the web client); CORS exposes `Retry-After` to it. The native mobile app is not subject to CORS |
 | `DATABASE_PATH` | `./data/feed.db` | SQLite file; `:memory:` in tests |
 | `FAKE_EXTERNALS` | `false` | `1`/`true` replaces sources, embedder and LLM with fixtures |
 | `FEED_CRON` | `0 6 * * *` | Cron for prewarming topics requested in the last 7 days; validated at startup |
@@ -257,7 +265,7 @@ No test calls the network or loads the real embedding model.
 | `OPENAI_MAX_TOKENS` | `4096` | `max_completion_tokens`, reasoning included |
 | `EMBEDDING_MODEL` | `Xenova/bge-small-en-v1.5` | Local embedding model; the embedder uses CLS pooling and bge's query prefix, so keep a bge model |
 | `YOUTUBE_API_KEY` | — | Enables the YouTube source |
-| `CHAT_RATE_LIMIT` | `5` | `POST /chat` requests one IP may send per window; no other route is limited |
+| `CHAT_RATE_LIMIT` | `5` | `POST /chat` requests one IP may send per window; over it the API answers `429` with `Retry-After` (seconds). No other route is limited |
 | `CHAT_RATE_WINDOW_SEC` | `60` | Length of the chat rate-limit window, in seconds |
 
 "Today" is the server's local date; set `TZ` to control it.
@@ -270,4 +278,5 @@ No test calls the network or loads the real embedding model.
   topic is fetched once a day for everyone, and only failed sources are retried.
 - **Embedding batch size** is 32 texts per model call, a common default that bounds peak
   memory; it has not been benchmarked.
-- **Not included:** authentication, rate limiting, deployment configuration.
+- **Rate limiting** covers only `POST /chat` (`CHAT_RATE_LIMIT` per `CHAT_RATE_WINDOW_SEC`, per IP).
+- **Not included:** authentication, deployment configuration.
