@@ -1,0 +1,16 @@
+services:
+  api:
+    image: 2muchcoffee/personal-feed-backend:${TAG}
+    env_file: .env
+    environment:
+      NO_COLOR: 'true'
+    volumes:
+      - ./data:/app/data
+    tty: false
+    ports:
+      - $PORT:$PORT
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.node-1 == true

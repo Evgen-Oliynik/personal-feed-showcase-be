@@ -1,0 +1,14 @@
+name: Dev Workflow
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - dev-bak
+
+jobs:
+  common-workflow:
+    uses: ./.github/workflows/common.yml
+    secrets: inherit
+    with:
+      environment: DEV
