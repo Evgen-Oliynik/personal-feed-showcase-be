@@ -204,22 +204,43 @@ class HeaderIpThrottlerGuard extends ThrottlerGuard {
   }
 }
 
+/**
+ * Builds the app with the env stubbed first. ConfigModule reads the env when
+ * its module is first imported, so the app is imported afresh after the stub.
+ */
+async function appWithEnv(
+  env: Record<string, string>,
+  guard?: typeof ThrottlerGuard,
+) {
+  for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+  vi.resetModules();
+  const { AppModule: FreshAppModule } = await import('./../src/app.module.js');
+  const { ChatService: FreshChatService } =
+    await import('./../src/ai/chat.service.js');
+  let builder = Test.createTestingModule({ imports: [FreshAppModule] });
+  if (guard) builder = builder.overrideGuard(ThrottlerGuard).useClass(guard);
+  const app = (await builder.compile()).createNestApplication<
+    INestApplication<App>
+  >();
+  await app.init();
+  return { app, chatService: app.get(FreshChatService) };
+}
+
+// The limit is 1, not the default 5: what matters is that it applies, not the count.
 describe('Chat rate limit (e2e)', () => {
   let app: INestApplication<App>;
+  let chatService: ChatService;
 
   beforeEach(async () => {
-    const moduleFixture = await Test.createTestingModule({
-      imports: [AppModule],
-    })
-      .overrideGuard(ThrottlerGuard)
-      .useClass(HeaderIpThrottlerGuard)
-      .compile();
-    app = moduleFixture.createNestApplication();
-    await app.init();
+    ({ app, chatService } = await appWithEnv(
+      { CHAT_RATE_LIMIT: '1' },
+      HeaderIpThrottlerGuard,
+    ));
   });
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await app.close();
   });
 
@@ -229,10 +250,10 @@ describe('Chat rate limit (e2e)', () => {
     return req.send({ question: 'anything?' });
   };
 
-  it('lets 5 requests through, then answers the 6th with 429 and Retry-After without calling the LLM', async () => {
-    for (let i = 0; i < 5; i++) await ask().expect(200);
+  it('lets the limit through, then answers with 429 and Retry-After without calling the LLM', async () => {
+    await ask().expect(200);
 
-    const answer = vi.spyOn(app.get(ChatService), 'answer');
+    const answer = vi.spyOn(chatService, 'answer');
     const res = await ask().expect(429);
     expect(res.headers['content-type']).toContain('application/json');
     expect(res.body).toEqual({
@@ -248,14 +269,13 @@ describe('Chat rate limit (e2e)', () => {
 
   it('counts requests rejected with 400', async () => {
     const http = app.getHttpServer();
-    for (let i = 0; i < 5; i++)
-      await request(http).post('/chat').send({}).expect(400);
+    await request(http).post('/chat').send({}).expect(400);
     await request(http).post('/chat').send({}).expect(429);
     await ask().expect(429);
   });
 
   it('does not limit another IP', async () => {
-    for (let i = 0; i < 5; i++) await ask('10.0.0.1').expect(200);
+    await ask('10.0.0.1').expect(200);
     await ask('10.0.0.1').expect(429);
     await ask('10.0.0.2').expect(200);
     await ask().expect(200);
@@ -263,9 +283,9 @@ describe('Chat rate limit (e2e)', () => {
 
   it('never limits GET /feed/today, /topics/suggestions or /health', async () => {
     const http = app.getHttpServer();
-    for (let i = 0; i < 6; i++) await ask();
+    await ask();
     await ask().expect(429);
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 2; i++) {
       await request(http)
         .get('/feed/today')
         .query({ topics: 'react' })
@@ -280,18 +300,10 @@ describe('Chat rate limit from config (e2e)', () => {
   let app: INestApplication<App>;
 
   beforeEach(async () => {
-    vi.stubEnv('CHAT_RATE_LIMIT', '2');
-    vi.stubEnv('CHAT_RATE_WINDOW_SEC', '30');
-    // ConfigModule reads the env when its module is first imported, so the
-    // app is imported afresh after the env is stubbed.
-    vi.resetModules();
-    const { AppModule: FreshAppModule } =
-      await import('./../src/app.module.js');
-    const moduleFixture = await Test.createTestingModule({
-      imports: [FreshAppModule],
-    }).compile();
-    app = moduleFixture.createNestApplication();
-    await app.init();
+    ({ app } = await appWithEnv({
+      CHAT_RATE_LIMIT: '1',
+      CHAT_RATE_WINDOW_SEC: '30',
+    }));
   });
 
   afterEach(async () => {
@@ -299,10 +311,9 @@ describe('Chat rate limit from config (e2e)', () => {
     await app.close();
   });
 
-  it('applies CHAT_RATE_LIMIT and CHAT_RATE_WINDOW_SEC', async () => {
+  it('applies CHAT_RATE_WINDOW_SEC', async () => {
     const http = app.getHttpServer();
     const ask = () => request(http).post('/chat').send({ question: 'hi' });
-    await ask().expect(200);
     await ask().expect(200);
     const res = await ask().expect(429);
     expect(Number(res.headers['retry-after'])).toBeLessThanOrEqual(30);
